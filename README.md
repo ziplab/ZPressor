@@ -145,10 +145,11 @@ If you find our work useful for your research, please consider citing us:
 @inproceedings{wang2025zpressor,
   title     = {ZPressor: Bottleneck-Aware Compression for Scalable Feed-Forward 3DGS},
   author    = {Wang, Weijie and Chen, Donny Y. and Zhang, Zeyu and Shi, Duochao and Liu, Akide and Zhuang, Bohan},
-  booktitle = {Advances in Neural Information Processing Systems 38},
-  pages     = {125793--125822},
+  booktitle = {Advances in Neural Information Processing Systems},
+  volume    = {38},
+  pages     = {113407--113436},
   year      = {2025},
-  publisher = {Neural Information Processing Systems Foundation, Inc.},
+  publisher = {Curran Associates, Inc.},
   doi       = {10.52202/085713-3782}
 }
 ```
