@@ -59,6 +59,14 @@ class EpipolarSampler(nn.Module):
         device = images.device
         b, v, _, _, _ = images.shape
 
+        # Dynamically refresh heterogeneous pairing indices when ZPressor++ changes N*
+        if self.index_v.shape[0] != v:
+            _, index_v = generate_heterogeneous_index(v)
+            t_v, t_ov = generate_heterogeneous_index_transpose(v)
+            self.index_v = index_v.to(device)
+            self.transpose_v = t_v.to(device)
+            self.transpose_ov = t_ov.to(device)
+
         # Generate the rays that are projected onto other views.
         xy_ray, origins, directions = self.generate_image_rays(
             images, extrinsics, intrinsics

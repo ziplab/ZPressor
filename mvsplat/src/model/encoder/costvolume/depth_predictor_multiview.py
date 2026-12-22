@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as grad_checkpoint
 from einops import rearrange, repeat
 
 from ..backbone.unimatch.geometry import coords_grid
@@ -30,20 +31,23 @@ def warp_with_pose_depth_candidates(
     c = feature1.size(1)
 
     with torch.no_grad():
-        # pixel coordinates
+        # pixel coordinates (always compute projection geometry in FP32 for numerical stability & autocast safety)
+        intr_f = intrinsics.float()
+        pose_f = pose.float()
+        depth_f = depth.float()
         grid = coords_grid(
             b, h, w, homogeneous=True, device=depth.device
-        )  # [B, 3, H, W]
+        ).float()  # [B, 3, H, W]
         # back project to 3D and transform viewpoint
-        points = torch.inverse(intrinsics).bmm(grid.view(b, 3, -1))  # [B, 3, H*W]
-        points = torch.bmm(pose[:, :3, :3], points).unsqueeze(2).repeat(
+        points = torch.inverse(intr_f).bmm(grid.view(b, 3, -1))  # [B, 3, H*W]
+        points = torch.bmm(pose_f[:, :3, :3], points).unsqueeze(2).repeat(
             1, 1, d, 1
-        ) * depth.view(
+        ) * depth_f.view(
             b, 1, d, h * w
         )  # [B, 3, D, H*W]
-        points = points + pose[:, :3, -1:].unsqueeze(-1)  # [B, 3, D, H*W]
+        points = points + pose_f[:, :3, -1:].unsqueeze(-1)  # [B, 3, D, H*W]
         # reproject to 2D image plane
-        points = torch.bmm(intrinsics, points.view(b, 3, -1)).view(
+        points = torch.bmm(intr_f, points.view(b, 3, -1)).view(
             b, 3, d, h * w
         )  # [B, 3, D, H*W]
         pixel_coords = points[:, :2] / points[:, -1:].clamp(
@@ -54,7 +58,7 @@ def warp_with_pose_depth_candidates(
         x_grid = 2 * pixel_coords[:, 0] / (w - 1) - 1
         y_grid = 2 * pixel_coords[:, 1] / (h - 1) - 1
 
-        grid = torch.stack([x_grid, y_grid], dim=-1)  # [B, D, H*W, 2]
+        grid = torch.stack([x_grid, y_grid], dim=-1).to(dtype=feature1.dtype)  # [B, D, H*W, 2]
 
     # sample features
     with torch.backends.cudnn.flags(enabled=False):
@@ -92,8 +96,8 @@ def prepare_feat_proj_data_lists(
             cur_ref_pose_to_v0_list = []
             for v0, v1 in zip(init_view_order, cur_view_order):
                 cur_ref_pose_to_v0_list.append(
-                    extrinsics[:, v1].clone().detach().inverse()
-                    @ extrinsics[:, v0].clone().detach()
+                    extrinsics[:, v1].float().clone().detach().inverse()
+                    @ extrinsics[:, v0].float().clone().detach()
                 )
             cur_ref_pose_to_v0s = torch.cat(cur_ref_pose_to_v0_list, dim=0)  # (vxb c h w)
             pose_curr_lists.append(cur_ref_pose_to_v0s)
@@ -101,8 +105,8 @@ def prepare_feat_proj_data_lists(
     # get 2 views reference pose
     # NOTE: do it in such a way to reproduce the exact same value as reported in paper
     if v == 2:
-        pose_ref = extrinsics[:, 0].clone().detach()
-        pose_tgt = extrinsics[:, 1].clone().detach()
+        pose_ref = extrinsics[:, 0].float().clone().detach()
+        pose_tgt = extrinsics[:, 1].float().clone().detach()
         pose = pose_tgt.inverse() @ pose_ref
         pose_curr_lists = [torch.cat((pose, pose.inverse()), dim=0),]
 
@@ -182,6 +186,7 @@ class DepthPredictorMultiView(nn.Module):
                     postnorm=True,
                     num_frames=num_views,
                     use_cross_view_self_attn=True,
+                    use_checkpoint=True,
                 ),
                 nn.Conv2d(channels, num_depth_candidates, 3, 1, 1)
             ]
@@ -237,6 +242,7 @@ class DepthPredictorMultiView(nn.Module):
                     postnorm=True,
                     num_frames=num_views,
                     use_cross_view_self_attn=True,
+                    use_checkpoint=True,
                 ),
             )
 
@@ -260,6 +266,20 @@ class DepthPredictorMultiView(nn.Module):
             ]
             self.to_disparity = nn.Sequential(*disps_models)
 
+    @staticmethod
+    def _compute_pair_corr_chunk(
+        feat01, feat10, intr_curr, pose_curr, disp_chunk
+    ):
+        c = feat01.shape[1]
+        feat01_warped = warp_with_pose_depth_candidates(
+            feat10,
+            intr_curr,
+            pose_curr,
+            1.0 / disp_chunk.repeat([1, 1, *feat10.shape[-2:]]),
+            warp_padding_mode="zeros",
+        )  # [vB, C, d_chunk, H, W]
+        return (feat01.unsqueeze(2) * feat01_warped).sum(1) / (c**0.5)
+
     def forward(
         self,
         features,
@@ -277,6 +297,10 @@ class DepthPredictorMultiView(nn.Module):
 
         # format the input
         b, v, c, h, w = features.shape
+        # Sync cross-view attention frame count dynamically for adaptive ZPressor++ N*
+        for m in self.modules():
+            if hasattr(m, "n_frames"):
+                m.n_frames = v
         feat_comb_lists, intr_curr, pose_curr_lists, disp_candi_curr = (
             prepare_feat_proj_data_lists(
                 features,
@@ -290,26 +314,37 @@ class DepthPredictorMultiView(nn.Module):
         if cnn_features is not None:
             cnn_features = rearrange(cnn_features, "b v ... -> (v b) ...")
 
-        # cost volume constructions
+        # cost volume constructions (depth-chunked & gradient-checkpointed per pair so
+        # [vB, C, D, H, W] warped features do not accumulate O(V^2) VRAM across view pairs)
         feat01 = feat_comb_lists[0]
         if self.wo_cost_volume:
             raw_correlation_in = feat01
         else:
             raw_correlation_in_lists = []
+            d_total = disp_candi_curr.shape[1]
+            d_chunk_size = 32
+            use_ckpt = self.training and torch.is_grad_enabled()
             for feat10, pose_curr in zip(feat_comb_lists[1:], pose_curr_lists):
-                # sample feat01 from feat10 via camera projection
-                feat01_warped = warp_with_pose_depth_candidates(
-                    feat10,
-                    intr_curr,
-                    pose_curr,
-                    1.0 / disp_candi_curr.repeat([1, 1, *feat10.shape[-2:]]),
-                    warp_padding_mode="zeros",
-                )  # [B, C, D, H, W]
-                # calculate similarity
-                raw_correlation_in = (feat01.unsqueeze(2) * feat01_warped).sum(
-                    1
-                ) / (
-                    c**0.5
+                corr_chunks = []
+                for d0 in range(0, d_total, d_chunk_size):
+                    disp_chunk = disp_candi_curr[:, d0 : d0 + d_chunk_size]
+                    if use_ckpt:
+                        corr_c = grad_checkpoint(
+                            self._compute_pair_corr_chunk,
+                            feat01,
+                            feat10,
+                            intr_curr,
+                            pose_curr,
+                            disp_chunk,
+                            use_reentrant=False,
+                        )
+                    else:
+                        corr_c = self._compute_pair_corr_chunk(
+                            feat01, feat10, intr_curr, pose_curr, disp_chunk
+                        )
+                    corr_chunks.append(corr_c)
+                raw_correlation_in = (
+                    corr_chunks[0] if len(corr_chunks) == 1 else torch.cat(corr_chunks, dim=1)
                 )  # [vB, D, H, W]
                 raw_correlation_in_lists.append(raw_correlation_in)
             # average all cost volumes

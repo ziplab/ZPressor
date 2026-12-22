@@ -54,3 +54,11 @@ use_transmittance: false
 use_cluster: false
 cluster_num: 6
 num_heads: 1
+compressor_type: zpressor
+num_zpressor_pp_layers: 6
+zpressor_pp_gamma: 1.0
+zpressor_pp_n_min: 2
+zpressor_pp_n_max: 6
+zpressor_pp_adaptive: true
+zpressor_pp_alpha_rot: 0.0
+zpressor_pp_beta_kl: 1.0e-5

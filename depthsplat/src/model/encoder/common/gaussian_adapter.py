@@ -1,9 +1,11 @@
 from dataclasses import dataclass
+import math
 
 import torch
 from einops import einsum, rearrange
 from jaxtyping import Float
 from torch import Tensor, nn
+import torch.nn.functional as F
 
 from ....geometry.projection import get_world_rays
 from ....misc.sh_rotation import rotate_sh
@@ -58,44 +60,57 @@ class GaussianAdapter(nn.Module):
         point_cloud: Float[Tensor, "*#batch 3"] | None = None,
         input_images: Tensor | None = None,
     ) -> Gaussians:
-        scales, rotations, sh = raw_gaussians.split((3, 4, 3 * self.d_sh), dim=-1)
+        # Always compute geometric Gaussian parameters in FP32 to avoid BF16 exp/norm NaN gradients
+        with torch.amp.autocast("cuda", enabled=False):
+            raw_gaussians = raw_gaussians.float()
+            depths = depths.float()
+            opacities = opacities.float()
+            extrinsics = extrinsics.float()
+            intrinsics = intrinsics.float() if intrinsics is not None else None
+            coordinates = coordinates.float()
+            scales, rotations, sh = raw_gaussians.split((3, 4, 3 * self.d_sh), dim=-1)
 
-        assert input_images is not None
+            assert input_images is not None
 
-        scales = torch.clamp(torch.exp(scales - 4), max=self.cfg.gaussian_scale_max)
+            # Official DepthSplat scale activation: softplus(scales - 4.0) clamped to [scale_min, scale_max] in FP32
+            scales = torch.clamp(
+                F.softplus(scales - 4.0),
+                min=self.cfg.gaussian_scale_min,
+                max=self.cfg.gaussian_scale_max,
+            )
 
-        # Normalize the quaternion features to yield a valid quaternion.
-        rotations = rotations / (rotations.norm(dim=-1, keepdim=True) + eps)
+            # Normalize the quaternion features safely in FP32 to yield a valid quaternion.
+            rotations = rotations / rotations.norm(dim=-1, keepdim=True).clamp(min=1e-6)
 
-        # [2, 2, 65536, 1, 1, 3, 25]
-        sh = rearrange(sh, "... (xyz d_sh) -> ... xyz d_sh", xyz=3)
-        sh = sh.broadcast_to((*opacities.shape, 3, self.d_sh)) * self.sh_mask
+            # [2, 2, 65536, 1, 1, 3, 25]
+            sh = rearrange(sh, "... (xyz d_sh) -> ... xyz d_sh", xyz=3)
+            sh = sh.broadcast_to((*opacities.shape, 3, self.d_sh)) * self.sh_mask.float()
 
-        if input_images is not None:
-            # [B, V, H*W, 1, 1, 3]
-            imgs = rearrange(input_images, "b v c h w -> b v (h w) () () c")
-            # init sh with input images
-            sh[..., 0] = sh[..., 0] + RGB2SH(imgs)
+            if input_images is not None:
+                # [B, V, H*W, 1, 1, 3]
+                imgs = rearrange(input_images.float(), "b v c h w -> b v (h w) () () c")
+                # init sh with input images
+                sh[..., 0] = sh[..., 0] + RGB2SH(imgs)
 
-        # Create world-space covariance matrices.
-        covariances = build_covariance(scales, rotations)
-        c2w_rotations = extrinsics[..., :3, :3]
-        covariances = c2w_rotations @ covariances @ c2w_rotations.transpose(-1, -2)
+            # Create world-space covariance matrices.
+            covariances = build_covariance(scales, rotations)
+            c2w_rotations = extrinsics[..., :3, :3]
+            covariances = c2w_rotations @ covariances @ c2w_rotations.transpose(-1, -2)
 
-        # Compute Gaussian means.
-        origins, directions = get_world_rays(coordinates, extrinsics, intrinsics)
-        means = origins + directions * depths[..., None]
+            # Compute Gaussian means.
+            origins, directions = get_world_rays(coordinates, extrinsics, intrinsics)
+            means = origins + directions * depths[..., None]
 
-        return Gaussians(
-            means=means,
-            covariances=covariances,
-            harmonics=rotate_sh(sh, c2w_rotations[..., None, :, :]),
-            opacities=opacities,
-            # NOTE: These aren't yet rotated into world space, but they're only used for
-            # exporting Gaussians to ply files. This needs to be fixed...
-            scales=scales,
-            rotations=rotations.broadcast_to((*scales.shape[:-1], 4)),
-        )
+            return Gaussians(
+                means=means,
+                covariances=covariances,
+                harmonics=rotate_sh(sh, c2w_rotations[..., None, :, :]),
+                opacities=opacities,
+                # NOTE: These aren't yet rotated into world space, but they're only used for
+                # exporting Gaussians to ply files. This needs to be fixed...
+                scales=scales,
+                rotations=rotations.broadcast_to((*scales.shape[:-1], 4)),
+            )
 
     def get_scale_multiplier(
         self,

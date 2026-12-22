@@ -40,7 +40,14 @@ wo_cost_volume: false          # Table 3: w/o cost volume
 wo_backbone_cross_attn: false  # Table 3: w/o cross-view attention
 wo_cost_volume_refine: false   # Table 3: w/o U-Net
 use_epipolar_trans: false      # Table B: w/ Epipolar Transformer
-use_cluster: false             # Table B: w/ ZPressor
+use_cluster: false             # Table B: w/ ZPressor or ZPressor++
 cluster_num: 6
 num_heads: 1
 num_layers: 6
+compressor_type: zpressor
+zpressor_pp_gamma: 1.0
+zpressor_pp_n_min: 2
+zpressor_pp_n_max: 0
+zpressor_pp_adaptive: true
+zpressor_pp_alpha_rot: 0.0
+zpressor_pp_beta_kl: 1.0e-5

@@ -64,6 +64,14 @@ class EncoderCostVolumeCfg:
     cluster_num: int
     num_heads: int
     num_layers: int
+    compressor_type: str = "zpressor"
+    num_zpressor_pp_layers: int = 8
+    zpressor_pp_gamma: float = 1.0
+    zpressor_pp_n_min: int = 2
+    zpressor_pp_n_max: int = 0
+    zpressor_pp_adaptive: bool = True
+    zpressor_pp_alpha_rot: float = 0.0
+    zpressor_pp_beta_kl: float = 1e-5
 
 class EncoderCostVolume(Encoder[EncoderCostVolumeCfg]):
     backbone: BackboneMultiview
@@ -95,7 +103,17 @@ class EncoderCostVolume(Encoder[EncoderCostVolumeCfg]):
             use_cluster=cfg.use_cluster,
             cluster_embed_dim=cfg.d_feature,
             cluster_num_heads=cfg.num_heads,
-            num_layers=cfg.num_layers,
+            num_layers=(
+                cfg.num_zpressor_pp_layers
+                if cfg.compressor_type == "zpressor_pp"
+                else cfg.num_layers
+            ),
+            compressor_type=cfg.compressor_type,
+            zpressor_pp_gamma=cfg.zpressor_pp_gamma,
+            zpressor_pp_n_min=cfg.zpressor_pp_n_min,
+            zpressor_pp_n_max=cfg.zpressor_pp_n_max if cfg.zpressor_pp_n_max > 0 else None,
+            zpressor_pp_adaptive=cfg.zpressor_pp_adaptive,
+            zpressor_pp_alpha_rot=cfg.zpressor_pp_alpha_rot,
         )
         ckpt_path = cfg.unimatch_weights_path
         if get_cfg().mode == 'train':

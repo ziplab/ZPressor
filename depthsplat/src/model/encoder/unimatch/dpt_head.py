@@ -232,6 +232,7 @@ class DPTHead(nn.Module):
         concat_features=True,
         downsample_factor=8,
         return_feature=False,
+        num_scales=1,
     ):
         super(DPTHead, self).__init__()
 
@@ -242,10 +243,40 @@ class DPTHead(nn.Module):
         self.concat_features = concat_features
         self.downsample_factor = downsample_factor
         self.return_feature = return_feature
+        self.num_scales = num_scales
 
         if self.concat_features:
-            if self.downsample_factor == 4:
-                depth_channel = 0 if self.return_feature else 1
+            depth_channel = 0 if self.return_feature else 1
+            if self.num_scales > 1:
+                # Multi-scale DepthSplat v2 (1/8 + 1/4 cost volumes):
+                # 1/2: cnn[0](64) + layer1
+                # 1/4: cnn[1](96) + layer2 + mv[1](64) + [depth(1)]
+                # 1/8: cnn[2](128) + layer3 + mv[0](128)
+                self.concat_projects = nn.ModuleList(
+                    [
+                        nn.Conv2d(
+                            cnn_feature_channels[0] + out_channels[0],
+                            out_channels[0],
+                            1,
+                        ),
+                        nn.Conv2d(
+                            cnn_feature_channels[1]
+                            + out_channels[1]
+                            + 64
+                            + depth_channel,
+                            out_channels[1],
+                            1,
+                        ),
+                        nn.Conv2d(
+                            cnn_feature_channels[2]
+                            + out_channels[2]
+                            + 128,
+                            out_channels[2],
+                            1,
+                        ),
+                    ]
+                )
+            elif self.downsample_factor == 4:
                 self.concat_projects = nn.ModuleList(
                     [
                         nn.Conv2d(
@@ -267,7 +298,6 @@ class DPTHead(nn.Module):
                     ]
                 )
             else:
-                depth_channel = 0 if self.return_feature else 1
                 self.concat_projects = nn.ModuleList(
                     [
                         nn.Conv2d(
@@ -418,38 +448,83 @@ class DPTHead(nn.Module):
             if not self.return_feature:
                 assert depth is not None
 
-            if self.downsample_factor == 4:
-                # print("concat_features len", len(cnn_features))
-                # print("concat_feature0 shape", cnn_features[0].shape)
-                # print("concat_feature1 shape", cnn_features[1].shape)
-                # print("layer_1 shape", layer_1.shape)
-                concat1 = torch.cat((cnn_features[0], cnn_features[1], layer_1), dim=1)
-            else:
+            if self.num_scales > 1:
+                assert isinstance(mv_features, (list, tuple)) and len(mv_features) >= 2
                 concat1 = torch.cat((cnn_features[0], layer_1), dim=1)
-            layer_1 = self.concat_projects[0](concat1)  # 1/2
+                layer_1 = self.concat_projects[0](concat1)  # 1/2
 
-            if self.downsample_factor == 4:
                 if self.return_feature:
-                    concat2 = torch.cat((cnn_features[2], layer_2, mv_features), dim=1)
+                    concat2 = torch.cat(
+                        (cnn_features[1], layer_2, mv_features[1]), dim=1
+                    )
                 else:
                     concat2 = torch.cat(
-                        (cnn_features[2], layer_2, mv_features, depth), dim=1
+                        (
+                            cnn_features[1],
+                            layer_2,
+                            mv_features[1],
+                            depth.to(layer_2.dtype),
+                        ),
+                        dim=1,
                     )
                 layer_2 = self.concat_projects[1](concat2)  # 1/4
 
-                concat3 = layer_3
+                concat3 = torch.cat(
+                    (cnn_features[2], layer_3, mv_features[0]), dim=1
+                )
                 layer_3 = self.concat_projects[2](concat3)  # 1/8
             else:
-                concat2 = torch.cat((cnn_features[1], layer_2), dim=1)
-                layer_2 = self.concat_projects[1](concat2)  # 1/4
-
-                if self.return_feature:
-                    concat3 = torch.cat((cnn_features[2], layer_3, mv_features), dim=1)
-                else:
-                    concat3 = torch.cat(
-                        (cnn_features[2], layer_3, mv_features, depth), dim=1
+                mv_single = (
+                    mv_features[0]
+                    if isinstance(mv_features, (list, tuple))
+                    else mv_features
+                )
+                if self.downsample_factor == 4:
+                    concat1 = torch.cat(
+                        (cnn_features[0], cnn_features[1], layer_1), dim=1
                     )
-                layer_3 = self.concat_projects[2](concat3)  # 1/8
+                else:
+                    concat1 = torch.cat((cnn_features[0], layer_1), dim=1)
+                layer_1 = self.concat_projects[0](concat1)  # 1/2
+
+                if self.downsample_factor == 4:
+                    if self.return_feature:
+                        concat2 = torch.cat(
+                            (cnn_features[2], layer_2, mv_single), dim=1
+                        )
+                    else:
+                        concat2 = torch.cat(
+                            (
+                                cnn_features[2],
+                                layer_2,
+                                mv_single,
+                                depth.to(layer_2.dtype),
+                            ),
+                            dim=1,
+                        )
+                    layer_2 = self.concat_projects[1](concat2)  # 1/4
+
+                    concat3 = layer_3
+                    layer_3 = self.concat_projects[2](concat3)  # 1/8
+                else:
+                    concat2 = torch.cat((cnn_features[1], layer_2), dim=1)
+                    layer_2 = self.concat_projects[1](concat2)  # 1/4
+
+                    if self.return_feature:
+                        concat3 = torch.cat(
+                            (cnn_features[2], layer_3, mv_single), dim=1
+                        )
+                    else:
+                        concat3 = torch.cat(
+                            (
+                                cnn_features[2],
+                                layer_3,
+                                mv_single,
+                                depth.to(layer_3.dtype),
+                            ),
+                            dim=1,
+                        )
+                    layer_3 = self.concat_projects[2](concat3)  # 1/8
         else:
             if self.concat_cnn_features:
                 assert cnn_features is not None

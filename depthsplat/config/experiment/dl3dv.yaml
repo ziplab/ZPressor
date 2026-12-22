@@ -37,7 +37,7 @@ loss:
     weight: 0.05
 
 dataset: 
-  near: 1.
+  near: 0.5
   far: 200.
   baseline_scale_bounds: false
   make_baseline_1: false

@@ -280,9 +280,15 @@ class ResBlock(TimestepBlock):
         :param emb: an [N x emb_channels] Tensor of timestep embeddings.
         :return: an [N x C x ...] Tensor of outputs.
         """
-        return checkpoint(
-            self._forward, (x, emb), self.parameters(), self.use_checkpoint
-        )
+        if self.use_checkpoint and self.training and torch.is_grad_enabled():
+            if emb is None:
+                return torch.utils.checkpoint.checkpoint(
+                    self._forward, x, use_reentrant=False
+                )
+            return torch.utils.checkpoint.checkpoint(
+                self._forward, x, emb, use_reentrant=False
+            )
+        return self._forward(x, emb)
 
     def _forward(self, x, emb=None):
         if self.updown:
@@ -360,8 +366,11 @@ class AttentionBlock(nn.Module):
         self.postnorm = postnorm
 
     def forward(self, x):
-        return checkpoint(self._forward, (x,), self.parameters(), True)   # TODO: check checkpoint usage, is True # TODO: fix the .half call!!!
-        # return pt_checkpoint(self._forward, x)  # pytorch
+        if self.training and torch.is_grad_enabled():
+            return torch.utils.checkpoint.checkpoint(
+                self._forward, x, use_reentrant=False
+            )
+        return self._forward(x)
 
     def _forward(self, x):
         b, c, *spatial = x.shape

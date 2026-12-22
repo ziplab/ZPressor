@@ -12,9 +12,9 @@ num_surfaces: 1
 gaussians_per_pixel: 1
 
 gaussian_adapter:
-  gaussian_scale_min: 0.1
-  gaussian_scale_max: 0.3
-  sh_degree: 4
+  gaussian_scale_min: 1.0e-10
+  gaussian_scale_max: 3.0
+  sh_degree: 2
 
 d_feature: 128
 
@@ -61,6 +61,13 @@ apply_cluster_steps: 0
 use_clstoken: False
 use_avg_token: False
 no_self_attn: False
+compressor_type: zpressor
+zpressor_pp_gamma: 1.0
+zpressor_pp_n_min: 2
+zpressor_pp_n_max: 0
+zpressor_pp_adaptive: true
+zpressor_pp_alpha_rot: 0.0
+zpressor_pp_beta_kl: 1.0e-5
 
 # depthsplat color branch
 large_gaussian_head: false
