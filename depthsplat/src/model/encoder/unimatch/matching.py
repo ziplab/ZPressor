@@ -44,20 +44,23 @@ def warp_with_pose_depth_candidates(
     c = feature1.size(1)
 
     with torch.no_grad():
+        intrinsics_f = intrinsics.float()
+        pose_f = pose.float()
+        depth_f = depth.float()
         # pixel coordinates
         grid = coords_grid(
             b, h, w, homogeneous=True, device=depth.device
         )  # [B, 3, H, W]
         # back project to 3D and transform viewpoint
-        points = torch.inverse(intrinsics).bmm(grid.view(b, 3, -1))  # [B, 3, H*W]
-        points = torch.bmm(pose[:, :3, :3], points).unsqueeze(2).repeat(
+        points = torch.inverse(intrinsics_f).bmm(grid.view(b, 3, -1))  # [B, 3, H*W]
+        points = torch.bmm(pose_f[:, :3, :3], points).unsqueeze(2).repeat(
             1, 1, d, 1
-        ) * depth.view(
+        ) * depth_f.view(
             b, 1, d, h * w
         )  # [B, 3, D, H*W]
-        points = points + pose[:, :3, -1:].unsqueeze(-1)  # [B, 3, D, H*W]
+        points = points + pose_f[:, :3, -1:].unsqueeze(-1)  # [B, 3, D, H*W]
         # reproject to 2D image plane
-        points = torch.bmm(intrinsics, points.view(b, 3, -1)).view(
+        points = torch.bmm(intrinsics_f, points.view(b, 3, -1)).view(
             b, 3, d, h * w
         )  # [B, 3, D, H*W]
         pixel_coords = points[:, :2] / points[:, -1:].clamp(
@@ -75,7 +78,7 @@ def warp_with_pose_depth_candidates(
     with torch.backends.cudnn.flags(enabled=not grid_sample_disable_cudnn):
         warped_feature = F.grid_sample(
             feature1,
-            grid.view(b, d * h, w, 2),
+            grid.view(b, d * h, w, 2).to(feature1.dtype),
             mode="bilinear",
             padding_mode="zeros",
             align_corners=True,

@@ -126,9 +126,9 @@ class EpipolarTransformer(nn.Module):
         else:
             kv = sampling.features
 
-        # Add randomly permuted per-view embeddings to the other views.
-        if v > 2:
-            shuffle = torch.randperm(v - 1, device=kv.device)
+        # Add randomly permuted per-view embeddings to the other views (safe for dynamic N*).
+        if v > 2 and hasattr(self, "view_embeddings"):
+            shuffle = torch.randperm(v - 1, device=kv.device) % self.view_embeddings.num_embeddings
             view_embeddings = rearrange(
                 self.view_embeddings(shuffle), "ov c -> () () ov () () c"
             )

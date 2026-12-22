@@ -96,13 +96,13 @@ def get_world_rays(
     Float[Tensor, "*batch dim+1"],  # origins
     Float[Tensor, "*batch dim+1"],  # directions
 ]:
-    # Get camera-space ray directions.
+    # Get camera-space ray directions (z-depth normalized: official DepthSplat convention).
     directions = unproject(
         coordinates,
         torch.ones_like(coordinates[..., 0]),
         intrinsics,
     )
-    directions = directions / directions.norm(dim=-1, keepdim=True)
+    directions = directions / directions[..., -1:]
 
     # Transform ray directions to world coordinates.
     directions = homogenize_vectors(directions)

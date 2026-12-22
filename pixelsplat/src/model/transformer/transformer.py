@@ -22,7 +22,9 @@
 
 # This file comes from https://github.com/stelzner/srt
 
+import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
 from .attention import Attention
 from .feed_forward import FeedForward
@@ -65,7 +67,20 @@ class Transformer(nn.Module):
             )
 
     def forward(self, x, z=None, **kwargs):
+        use_ckpt = self.training and torch.is_grad_enabled()
         for attn, ff in self.layers:
-            x = attn(x, z=z) + x
-            x = ff(x, **kwargs) + x
+            if use_ckpt:
+                if z is None:
+                    def _step_no_z(inp, _attn=attn, _ff=ff):
+                        h = _attn(inp, z=None) + inp
+                        return _ff(h, **kwargs) + h
+                    x = grad_checkpoint(_step_no_z, x, use_reentrant=False)
+                else:
+                    def _step_z(inp, ctx, _attn=attn, _ff=ff):
+                        h = _attn(inp, z=ctx) + inp
+                        return _ff(h, **kwargs) + h
+                    x = grad_checkpoint(_step_z, x, z, use_reentrant=False)
+            else:
+                x = attn(x, z=z) + x
+                x = ff(x, **kwargs) + x
         return x

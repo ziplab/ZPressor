@@ -19,7 +19,8 @@ from .epipolar.epipolar_transformer import EpipolarTransformer, EpipolarTransfor
 from .visualization.encoder_visualizer_epipolar_cfg import EncoderVisualizerEpipolarCfg
 
 from zpressor import ZPressor
-from zpressor.utils import center_filter
+from zpressor_pp import ZPressorPPDropIn
+from zpressor_pp.utils import center_filter
 
 @dataclass
 class OpacityMappingCfg:
@@ -48,6 +49,14 @@ class EncoderEpipolarCfg:
     use_cluster: bool
     cluster_num: int
     num_heads: int
+    compressor_type: str = "zpressor"
+    num_zpressor_pp_layers: int = 8
+    zpressor_pp_gamma: float = 1.0
+    zpressor_pp_n_min: int = 2
+    zpressor_pp_n_max: int = 6
+    zpressor_pp_adaptive: bool = True
+    zpressor_pp_alpha_rot: float = 0.0
+    zpressor_pp_beta_kl: float = 1e-5
 
 
 class EncoderEpipolar(Encoder[EncoderEpipolarCfg]):
@@ -68,10 +77,23 @@ class EncoderEpipolar(Encoder[EncoderEpipolarCfg]):
             nn.Linear(self.backbone.d_out, cfg.d_feature),
         )
         if cfg.use_cluster:
-            self.zipmatch = ZPressor(
-                embed_dim=cfg.d_feature,
-                num_heads=cfg.num_heads
-            )
+            if cfg.compressor_type == "zpressor_pp":
+                heads = max(cfg.num_heads, 4) if cfg.d_feature % max(cfg.num_heads, 4) == 0 else cfg.num_heads
+                self.zipmatch = ZPressorPPDropIn(
+                    embed_dim=cfg.d_feature,
+                    num_heads=heads,
+                    num_layers=cfg.num_zpressor_pp_layers,
+                    gamma=cfg.zpressor_pp_gamma,
+                    n_min=cfg.zpressor_pp_n_min,
+                    n_max=cfg.zpressor_pp_n_max if cfg.zpressor_pp_n_max > 0 else None,
+                    adaptive_sizing=cfg.zpressor_pp_adaptive,
+                    alpha_rot=cfg.zpressor_pp_alpha_rot,
+                )
+            else:
+                self.zipmatch = ZPressor(
+                    embed_dim=cfg.d_feature,
+                    num_heads=cfg.num_heads
+                )
         if cfg.use_epipolar_transformer:
             self.epipolar_transformer = EpipolarTransformer(
                 cfg.epipolar_transformer,
@@ -148,7 +170,7 @@ class EncoderEpipolar(Encoder[EncoderEpipolarCfg]):
             near = center_filter(context["near"], center_views)
             far = center_filter(context["far"], center_views)
             images = center_filter(context["image"], center_views)
-            v = self.cfg.cluster_num
+            v = center_views.shape[1]
         else:
             extrinsics = context["extrinsics"]
             intrinsics = context["intrinsics"]

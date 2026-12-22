@@ -1,4 +1,5 @@
 import torch
+from torch.utils.checkpoint import checkpoint as grad_checkpoint
 from einops import rearrange
 
 from .unimatch.backbone import CNNEncoder
@@ -11,7 +12,8 @@ from ....geometry.epipolar_lines import get_depth
 
 
 from zpressor import ZPressor
-from zpressor.utils import center_filter
+from zpressor_pp import ZPressorPPDropIn
+from zpressor_pp.utils import center_filter
 
 
 def feature_add_position_list(features_list, attn_splits, feature_channels):
@@ -57,6 +59,12 @@ class BackboneMultiview(torch.nn.Module):
         cluster_embed_dim=128,
         cluster_num_heads=1,
         num_layers=6,
+        compressor_type="zpressor",
+        zpressor_pp_gamma=1.0,
+        zpressor_pp_n_min=2,
+        zpressor_pp_n_max=None,
+        zpressor_pp_adaptive=True,
+        zpressor_pp_alpha_rot=0.0,
     ):
         super(BackboneMultiview, self).__init__()
         self.feature_channels = feature_channels
@@ -65,6 +73,7 @@ class BackboneMultiview(torch.nn.Module):
         # Table B: w/ Epipolar Transformer
         self.use_epipolar_trans = use_epipolar_trans
         self.use_cluster = use_cluster
+        self.compressor_type = compressor_type
         # NOTE: '0' here hack to get 1/4 features
         self.backbone = CNNEncoder(
             output_dim=feature_channels,
@@ -72,11 +81,24 @@ class BackboneMultiview(torch.nn.Module):
         )
 
         if use_cluster:
-            self.zipmatch = ZPressor(
-                embed_dim=cluster_embed_dim,
-                num_heads=cluster_num_heads,
-                num_layers=num_layers,
-            )
+            if compressor_type == "zpressor_pp":
+                heads = max(cluster_num_heads, 4) if cluster_embed_dim % max(cluster_num_heads, 4) == 0 else cluster_num_heads
+                self.zipmatch = ZPressorPPDropIn(
+                    embed_dim=cluster_embed_dim,
+                    num_heads=heads,
+                    num_layers=num_layers,
+                    gamma=zpressor_pp_gamma,
+                    n_min=zpressor_pp_n_min,
+                    n_max=zpressor_pp_n_max if (zpressor_pp_n_max is not None and zpressor_pp_n_max > 0) else None,
+                    adaptive_sizing=zpressor_pp_adaptive,
+                    alpha_rot=zpressor_pp_alpha_rot,
+                )
+            else:
+                self.zipmatch = ZPressor(
+                    embed_dim=cluster_embed_dim,
+                    num_heads=cluster_num_heads,
+                    num_layers=num_layers,
+                )
 
         self.transformer = MultiViewFeatureTransformer(
             num_layers=num_transformer_layers,
@@ -103,9 +125,16 @@ class BackboneMultiview(torch.nn.Module):
         concat = rearrange(images, "b v c h w -> (b v) c h w")
 
         # list of [nB, C, H, W], resolution from high to low
-        features = self.backbone(concat)
-        if not isinstance(features, list):
-            features = [features]
+        if self.training and torch.is_grad_enabled() and concat.shape[0] > 4:
+            def _run_cnn(x_in):
+                out = self.backbone(x_in)
+                return tuple(out) if isinstance(out, list) else (out,)
+
+            features = list(grad_checkpoint(_run_cnn, concat, use_reentrant=False))
+        else:
+            features = self.backbone(concat)
+            if not isinstance(features, list):
+                features = [features]
         # reverse: resolution from low to high
         features = features[::-1]
 

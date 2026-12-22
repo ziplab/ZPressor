@@ -1,5 +1,7 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as grad_checkpoint
 from einops import rearrange
 
 from .unimatch.utils import split_feature, merge_splits
@@ -117,25 +119,24 @@ def single_head_split_window_attention(
 
         k = (
             k.view(b_new, h // num_splits, w // num_splits, c, m)
-            .permute(0, 3, 1, 2, 4)
-            .reshape(b_new, c, -1)
-        )  # [B*K*K, C, H/K*W/K*(N-1)]
+            .permute(0, 1, 2, 4, 3)
+            .reshape(b_new, 1, -1, c)
+        )  # [B*K*K, 1, H/K*W/K*(N-1), C]
         v = (
             v.view(b_new, h // num_splits, w // num_splits, c, m)
             .permute(0, 1, 2, 4, 3)
-            .reshape(b_new, -1, c)
-        )  # [B*K*K, H/K*W/K*(N-1), C]
+            .reshape(b_new, 1, -1, c)
+        )  # [B*K*K, 1, H/K*W/K*(N-1), C]
 
-        scores = (
-            torch.matmul(q.view(b_new, -1, c), k) / scale_factor
-        )  # [B*K*K, H/K*W/K, H/K*W/K*(N-1)]
-
-        if with_shift:
-            scores += attn_mask.repeat(b, 1, m)
-
-        attn = torch.softmax(scores, dim=-1)
-
-        out = torch.matmul(attn, v)  # [B*K*K, H/K*W/K, C]
+        q_sdpa = q.view(b_new, 1, -1, c)
+        mask_sdpa = (
+            attn_mask.repeat(b, 1, m).unsqueeze(1).to(dtype=q_sdpa.dtype)
+            if with_shift
+            else None
+        )
+        out = F.scaled_dot_product_attention(
+            q_sdpa, k, v, attn_mask=mask_sdpa, scale=1.0 / scale_factor
+        ).squeeze(1)  # [B*K*K, H/K*W/K, C]
 
         out = merge_splits(
             out.view(b_new, h // num_splits, w // num_splits, c),
@@ -183,17 +184,17 @@ def single_head_split_window_attention(
         k = split_feature(k, num_splits=num_splits, channel_last=True)
         v = split_feature(v, num_splits=num_splits, channel_last=True)
 
-        scores = (
-            torch.matmul(q.view(b_new, -1, c), k.view(b_new, -1, c).permute(0, 2, 1))
-            / scale_factor
-        )  # [B*K*K, H/K*W/K, H/K*W/K]
-
-        if with_shift:
-            scores += attn_mask.repeat(b, 1, 1)
-
-        attn = torch.softmax(scores, dim=-1)
-
-        out = torch.matmul(attn, v.view(b_new, -1, c))  # [B*K*K, H/K*W/K, C]
+        q_sdpa = q.view(b_new, 1, -1, c)
+        k_sdpa = k.view(b_new, 1, -1, c)
+        v_sdpa = v.view(b_new, 1, -1, c)
+        mask_sdpa = (
+            attn_mask.repeat(b, 1, 1).unsqueeze(1).to(dtype=q_sdpa.dtype)
+            if with_shift
+            else None
+        )
+        out = F.scaled_dot_product_attention(
+            q_sdpa, k_sdpa, v_sdpa, attn_mask=mask_sdpa, scale=1.0 / scale_factor
+        ).squeeze(1)  # [B*K*K, H/K*W/K, C]
 
         out = merge_splits(
             out.view(b_new, h // num_splits, w // num_splits, c),
@@ -605,30 +606,35 @@ class MultiViewFeatureTransformer(nn.Module):
         else:
             shifted_window_attn_mask = None
 
-        # [N*B, C, H, W], [N*B, N-1, C, H, W]
-        concat0, concat1 = batch_features(multi_view_features)
-        concat0 = concat0.reshape(num_views * b, c, -1).permute(
-            0, 2, 1
-        )  # [N*B, H*W, C]
-        concat1 = concat1.reshape(num_views * b, num_views - 1, c, -1).permute(
-            0, 1, 3, 2
-        )  # [N*B, N-1, H*W, C]
+        # [N*B, H*W, C] — compute per-layer cross-view batch_features inside checkpointed block
+        # so intermediate [N*B, N-1, H*W, C] and attention tensors are not retained across all 6 layers.
+        concat0 = (
+            torch.cat(multi_view_features, dim=0)
+            .reshape(num_views * b, c, -1)
+            .permute(0, 2, 1)
+            .contiguous()
+        )
 
-        for i, layer in enumerate(self.layers):
-            concat0 = layer(
-                concat0,
-                concat1,
+        def _forward_layer(layer_idx: int, x_cat0: torch.Tensor) -> torch.Tensor:
+            feats = list(x_cat0.chunk(chunks=num_views, dim=0))
+            c0, c1 = batch_features(feats)
+            return self.layers[layer_idx](
+                c0,
+                c1,
                 height=h,
                 width=w,
                 shifted_window_attn_mask=shifted_window_attn_mask,
                 attn_num_splits=attn_num_splits,
             )
 
-            if i < len(self.layers) - 1:
-                # list of features
-                features = list(concat0.chunk(chunks=num_views, dim=0))
-                # [N*B, H*W, C], [N*B, N-1, H*W, C]
-                concat0, concat1 = batch_features(features)
+        use_ckpt = self.training and torch.is_grad_enabled()
+        for i in range(len(self.layers)):
+            if use_ckpt:
+                concat0 = grad_checkpoint(
+                    _forward_layer, i, concat0, use_reentrant=False
+                )
+            else:
+                concat0 = _forward_layer(i, concat0)
 
         features = concat0.chunk(chunks=num_views, dim=0)
         features = [

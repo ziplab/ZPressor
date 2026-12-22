@@ -1,0 +1,89 @@
+# Frozen LVSM Decoder-Only + Unified 100% Pose-Free ZPressor++ elastic training on RE10K
+model:
+  class_name: model.LVSM_scene_decoder_only_zpressor_pp.Images2LatentSceneZPressorPP
+
+  image_tokenizer:
+    image_size: 256
+    patch_size: 8
+    in_channels: 9
+
+  target_pose_tokenizer:
+    image_size: 256
+    patch_size: 8
+    in_channels: 6
+
+  transformer:
+    d: 768
+    d_head: 64
+    n_layer: 24
+    special_init: true
+    depth_init: true
+    use_qk_norm: true
+
+  zpressor_pp:
+    pretrained_backbone: ./pretrained/lvsm_scene_decoder_only_re10k.pt
+    freeze_backbone: true
+    inner_dim: null
+    num_blocks: 8
+    num_heads: 12
+    mode: global           # "global" (100% pose-free) | "query_guided" (ZPressor++ (Query-Guided))
+    train_budgets: [4, 6, 8, 10, 12]
+    budget_cap: 10
+    gamma: 1.0
+    n_min: 2
+    beta_kl: 1.0e-5
+    lambda_distill: 0.2
+
+training:
+  amp_dtype: bf16
+  api_key_path: ./configs/api_keys.yaml
+  batch_size_per_gpu: 2
+  beta1: 0.9
+  beta2: 0.95
+  allowed_gradnorm_factor: 5
+  center_crop: true
+  scene_scale_factor: 1.35
+  checkpoint_dir: ./experiments/checkpoints/LVSM_scene_decoder_only_zpressor_pp
+  checkpoint_every: 2000
+  dataset_name: data.dataset_scene.Dataset
+  dataset_path: ./preprocessed_data/train/full_list.txt
+  grad_accum_steps: 2
+  grad_checkpoint_every: 2
+  grad_clip_norm: 1.0
+  l2_loss_weight: 1.0
+  lpips_loss_weight: 0.0
+  perceptual_loss_weight: 0.5
+  lr: 0.0002
+  train_steps: 50000
+  num_input_views: 24
+  num_target_views: 4
+  num_threads: 8
+  num_views: 28
+  num_workers: 4
+  prefetch_factor: 8
+  print_every: 20
+  square_crop: true
+  target_has_input: false
+  use_amp: true
+  use_rel_pose: false
+  use_tf32: true
+  view_selector:
+    max_frame_dist: 192
+    min_frame_dist: 25
+  vis_every: 1000
+  wandb_exp_name: LVSM_scene_decoder_only_zpressor_pp
+  wandb_log_every: 50
+  wandb_project: LVSM-ZPressor++
+  warmup: 1000
+  weight_decay: 0.05
+
+inference:
+  if_inference: False
+  compute_metrics: False
+  view_idx_file_path: ./data/evaluation_index_re10k.json
+  render_video: False
+  render_video_config:
+    traj_type: interpolate
+    num_frames: 60
+    loop_video: True
+    order_poses: False

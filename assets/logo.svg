@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="gTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D9EFFD"/>
+      <stop offset="60%" stop-color="#A9D1EE"/>
+      <stop offset="100%" stop-color="#7BB2DC"/>
+    </linearGradient>
+    <linearGradient id="gDiagFront" x1="15%" y1="90%" x2="85%" y2="10%">
+      <stop offset="0%" stop-color="#B9DDF5"/>
+      <stop offset="50%" stop-color="#75ACD8"/>
+      <stop offset="100%" stop-color="#4380B8"/>
+    </linearGradient>
+    <linearGradient id="gDiagSide" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#87BAE0"/>
+      <stop offset="55%" stop-color="#4C88BE"/>
+      <stop offset="100%" stop-color="#296094"/>
+    </linearGradient>
+    <linearGradient id="gLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#DAEEFC"/>
+      <stop offset="60%" stop-color="#A6CEE9"/>
+      <stop offset="100%" stop-color="#6B9FCB"/>
+    </linearGradient>
+    <linearGradient id="gDeep" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#225B8A"/>
+      <stop offset="50%" stop-color="#0E304E"/>
+      <stop offset="100%" stop-color="#061727"/>
+    </linearGradient>
+    <linearGradient id="gBack" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#B8DBF4" stop-opacity="0.92"/>
+      <stop offset="55%" stop-color="#5B95C6"/>
+      <stop offset="100%" stop-color="#20527E"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 1. Top-left deep inner fold diving behind the diagonal -->
+  <polygon points="20,46 42,35 72,53 50,64" fill="url(#gDeep)"/>
+
+  <!-- 2. Top-right recessed dark bevel connecting top roof to diagonal -->
+  <polygon points="108,35 108,53 84,48 86,29" fill="url(#gDeep)"/>
+
+  <!-- 3. Bottom-right luminous inner ribbon sweeping back-right behind diagonal -->
+  <polygon points="62,67 108,89 88,100 44,79" fill="url(#gBack)"/>
+
+  <!-- 4. Fluid curved/sculpted diagonal ribbon (two clean light-catching planes!) -->
+  <path d="M 86 48 L 108 53 L 58 95 C 48 102 36 102 28 96 L 78 46 Z" fill="url(#gDiagSide)"/>
+  <path d="M 62 39 L 86 48 L 42 96 L 20 85 Z" fill="url(#gDiagFront)"/>
+
+  <!-- 5. Top-left vertical return edge + sunlit isometric top roof -->
+  <polygon points="20,28 42,34.9 42,46 20,46" fill="url(#gLeft)"/>
+  <path d="M 46 15 Q 52 12 58 15 L 108 35 L 84 48 L 20 28 Z" fill="url(#gTop)"/>
+
+  <!-- 6. Bottom hexagonal isometric ribbon cradle (left icy face + right deep navy face, clean pointed base!) -->
+  <polygon points="20,85 64,104 64,120 20,101" fill="url(#gLeft)"/>
+  <polygon points="64,104 108,89 108,105 64,120" fill="url(#gDeep)"/>
+</svg>

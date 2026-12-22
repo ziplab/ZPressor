@@ -161,6 +161,14 @@ class ModelWrapper(LightningModule):
             loss = loss_fn.forward(output, batch, gaussians, self.global_step)
             self.log(f"loss/{loss_fn.name}", loss)
             total_loss = total_loss + loss
+        from zpressor_pp.utils import get_zpressor_pp_kl_loss, get_zpressor_pp_stats
+        zpressor_pp_kl = get_zpressor_pp_kl_loss(self.encoder)
+        if zpressor_pp_kl is not None:
+            beta_kl = getattr(self.encoder.cfg, "zpressor_pp_beta_kl", 1e-5)
+            self.log("loss/zpressor_pp_kl", zpressor_pp_kl)
+            total_loss = total_loss + beta_kl * zpressor_pp_kl
+            for k_stat, v_stat in get_zpressor_pp_stats(self.encoder).items():
+                self.log(k_stat, v_stat)
         self.log("loss/total", total_loss)
 
         if (

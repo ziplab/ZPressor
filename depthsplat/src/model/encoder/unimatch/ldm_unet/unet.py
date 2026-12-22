@@ -282,9 +282,15 @@ class ResBlock(TimestepBlock):
         :param emb: an [N x emb_channels] Tensor of timestep embeddings.
         :return: an [N x C x ...] Tensor of outputs.
         """
-        return checkpoint(
-            self._forward, (x, emb), self.parameters(), self.use_checkpoint
-        )
+        if self.use_checkpoint and self.training and torch.is_grad_enabled():
+            if emb is None:
+                return torch.utils.checkpoint.checkpoint(
+                    self._forward, x, use_reentrant=False
+                )
+            return torch.utils.checkpoint.checkpoint(
+                self._forward, x, emb, use_reentrant=False
+            )
+        return self._forward(x, emb)
 
     def _forward(self, x, emb=None):
         if self.updown:
@@ -362,8 +368,11 @@ class AttentionBlock(nn.Module):
         self.postnorm = postnorm
 
     def forward(self, x):
-        return checkpoint(self._forward, (x,), self.parameters(), True)   # TODO: check checkpoint usage, is True # TODO: fix the .half call!!!
-        #return pt_checkpoint(self._forward, x)  # pytorch
+        if self.training and torch.is_grad_enabled():
+            return torch.utils.checkpoint.checkpoint(
+                self._forward, x, use_reentrant=False
+            )
+        return self._forward(x)
 
     def _forward(self, x):
         b, c, *spatial = x.shape
@@ -554,13 +563,14 @@ class QKVAttentionLegacy(nn.Module):
         bs, width, length = qkv.shape
         assert width % (3 * self.n_heads) == 0
         ch = width // (3 * self.n_heads)
-        q, k, v = qkv.reshape(bs * self.n_heads, ch * 3, length).split(ch, dim=1)
-        scale = 1 / math.sqrt(math.sqrt(ch))
-        weight = th.einsum(
-            "bct,bcs->bts", q * scale, k * scale
-        )  # More stable with f16 than dividing afterwards
-        weight = th.softmax(weight.float(), dim=-1).type(weight.dtype)
-        a = th.einsum("bts,bcs->bct", weight, v).reshape(bs, -1, length)
+        q, k, v = qkv.reshape(bs, self.n_heads, 3 * ch, length).split(ch, dim=2)
+        a = (
+            F.scaled_dot_product_attention(
+                q.transpose(-2, -1), k.transpose(-2, -1), v.transpose(-2, -1)
+            )
+            .transpose(-2, -1)
+            .reshape(bs, self.n_heads * ch, length)
+        )
 
         # move view dim back to batch dim in original '(b v)' order
         if self.use_cross_view_self_attn:
