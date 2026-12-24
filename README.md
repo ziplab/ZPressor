@@ -25,7 +25,7 @@
     <a href="https://bohanzhuang.github.io">Bohan Zhuang</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/arXiv-Coming%20Soon-b31b1b?style=flat&logo=arxiv&logoColor=white" alt="ZPressor++ Paper">
+    <a href="https://arxiv.org/abs/2612.38455"><img src="https://img.shields.io/badge/arXiv-2612.38455-b31b1b?style=flat&logo=arxiv&logoColor=white" alt="ZPressor++ Paper"></a>
     <a href="https://lhmd.top/zpressorpp/"><img src="https://img.shields.io/badge/Project%20Page-ZPressor%2B%2B-0ea5e9?style=flat&logo=googlechrome&logoColor=white" alt="ZPressor++ Project Page"></a>
     <a href="./zpressor_pp"><img src="https://img.shields.io/badge/Code-zpressor__pp-16a34a?style=flat&logo=github&logoColor=white" alt="ZPressor++ Code"></a>
     <a href="https://huggingface.co/lhmd/ZPressor"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Checkpoints-6%20Backbones-f59e0b?style=flat" alt="ZPressor++ Models"></a>
@@ -275,7 +275,7 @@ If you find **ZPressor++** or **ZPressor** useful for your research, please cons
 @article{wang2026zpressorpp,
   title   = {ZPressor++: Adaptive Bottleneck-Aware Compression for Scalable Feed-Forward NVS},
   author  = {Wang, Weijie and Chen, Donny Y. and Zhang, Zeyu and Shi, Duochao and Liu, Akide and Wu, Biao and Cai, Jianfei and Zhuang, Bohan},
-  journal = {arXiv preprint},
+  journal = {arXiv preprint arXiv:2612.38455},
   year    = {2026}
 }
 
